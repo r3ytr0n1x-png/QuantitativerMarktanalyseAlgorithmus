@@ -1,0 +1,7 @@
+.env
+*.pyc
+__pycache__/
+data/cache/
+journal/ftmo_journal.db
+journal/bot.log
+output/
