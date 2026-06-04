@@ -1,4 +1,0 @@
-2026-05-10 06:03:52  WARNING   notifications.telegram_notifier  Telegram not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env to enable notifications.
-2026-05-10 06:03:56  WARNING   notifications.telegram_notifier  Telegram not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env to enable notifications.
-2026-05-10 06:04:05  WARNING   notifications.telegram_notifier  Telegram not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env to enable notifications.
-2026-05-10 06:04:05  INFO      live.mt5_connector  MockMT5 connected (simulation mode)

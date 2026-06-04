@@ -20,3 +20,14 @@ output/
 research_output/
 ftmo-bot/
 Nq Stat Ranges Pipeline
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Database and logs
+*.db
+*.log
+journal/
