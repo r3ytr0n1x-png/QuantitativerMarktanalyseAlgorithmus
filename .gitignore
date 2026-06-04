@@ -9,3 +9,14 @@ ftmo_bot2/Backups/
 README_public.md
 cleanup_repo.py
 archive/
+
+# Cleanup
+ftmo_bot2/Backups/
+README_public.md
+cleanup_repo.py
+archive/
+__pycache__/
+output/
+research_output/
+ftmo-bot/
+Nq Stat Ranges Pipeline
