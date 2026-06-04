@@ -1,269 +1,230 @@
-# Algorithmic Trading System — FTMO Challenge Bot
+# Quantitativer Marktanalyse-Algorithmus
 
-**Python · Quantitative Finance · Systematic Trading**
+**Python · Finanzmarktanalyse · KI-gestützte Entwicklung**
 
-A production-grade algorithmic trading system built for prop firm (FTMO) funded account challenges. Implements systematic strategy research, walk-forward validation to prevent overfitting, and automated live execution with strict risk management.
+Automatische Auswertung von Marktstruktur und Indikatoren — entwickelt als eigenständiges Lernprojekt mit strukturiertem Prompting und schrittweisem Implementierungsverständnis.
 
-> **Status:** Paper trading live on Alpaca Markets since May 2026
-
----
-
-## What This Project Demonstrates
-
-| Skill | Implementation |
-|---|---|
-| Quantitative Research | Walk-Forward validation, Monte Carlo simulation, regime analysis |
-| Software Architecture | Clean modular design, state machines, no global state |
-| Risk Engineering | FTMO Guard, equity-based sizing, dynamic ATR stops |
-| Data Engineering | Parquet pipeline, multi-source ingestion, vectorized indicators |
-| MLOps / Automation | GitHub Actions CI/CD, live execution, Telegram alerts |
+> **Status:** Paper Trading live auf Alpaca Markets seit Mai 2026
 
 ---
 
-## System Architecture
+## Projektschwerpunkte
 
-```
-┌──────────────┐   ┌─────────────────┐   ┌──────────────────┐   ┌─────────────┐
-│  Data Layer  │──▶│  Strategy Core  │──▶│  Risk Controller │──▶│  Broker API │
-│              │   │                 │   │                  │   │             │
-│ • Parquet    │   │ • TTM Breakout  │   │ • FTMO Guard     │   │ • Alpaca    │
-│ • TV Export  │   │ • Murphy Trend  │   │ • Equity Sizing  │   │ • Paper     │
-│ • Indicators │   │ • News Filter   │   │ • Daily DD Cap   │   │ • Live      │
-└──────────────┘   └─────────────────┘   └──────────────────┘   └─────────────┘
+### RSI & Technische Indikatoren
+Eigenständige Implementierung klassischer Indikatoren ohne externe Bibliotheken:
+
+```python
+# RSI via Wilder Smoothing — selbst implementiert
+delta = df["Close"].diff()
+gain  = delta.clip(lower=0).ewm(alpha=1/period, min_periods=period).mean()
+loss  = (-delta.clip(upper=0)).ewm(alpha=1/period, min_periods=period).mean()
+rsi   = 100 - 100 / (1 + gain / loss)
 ```
 
-**Core Engineering Decisions:**
+- RSI Failure Swing Erkennung (Trendumkehr-Signal)
+- RSI Divergenz zu Preis (bullish/bearish)
+- Stochastic Crossover als Bestätigung
+- TTM Squeeze (Bollinger Bands innerhalb Keltner Channels)
 
-- **Next-Bar Execution** — Signal on bar `i` fires at open of bar `i+1`. Eliminates lookahead bias entirely.
-- **Equity-Based Sizing** — Position size calculated on floating equity, not static balance. Prevents over-leverage during drawdowns.
-- **FTMO Hard Guard** — Bot self-terminates at -4.5% daily drawdown (before FTMO's -5% limit). Institutional-grade circuit breaker.
-- **Max 3 Free Parameters** — Enforced by design. Keeps Walk-Forward search space at ≤18 combinations, making overfitting mathematically difficult.
+### Greed & Fear Index
+Automatische Marktsentiment-Auswertung als Positionsgrößen-Filter:
+
+```python
+# Dynamischer Positions-Multiplikator
+if score < 20:    multiplier = 1.5   # Extreme Fear  → contrarian long
+elif score < 35:  multiplier = 1.2   # Fear
+elif score < 55:  multiplier = 1.0   # Neutral
+elif score < 75:  multiplier = 0.8   # Greed
+else:             multiplier = 0.5   # Extreme Greed → kein long entry
+```
+
+### Smart Money Concepts (SMC)
+Institutionelles Marktverhalten eigenständig analysiert und als Handelslogik implementiert:
+
+- **Liquidity Sweeps** — Erkennung von Stop-Hunt Bewegungen vor echten Ausbrüchen
+- **Order Blocks** — Identifikation institutioneller Einstiegszonen
+- **Break of Structure (BOS)** — Trendwechsel-Bestätigung auf Higher Timeframe
+- **HTF Regime Filter** — 4H EMA als Makro-Richtungsfilter für 15min Entries
 
 ---
 
-## Strategies
+## Systemarchitektur
 
-### 1. TTM Breakout (Primary — 15min)
-*Inspired by John Carter's TTM Squeeze (Mastering the Trade)*
+```
+┌──────────────┐   ┌──────────────────┐   ┌──────────────────┐   ┌─────────────┐
+│  Data Layer  │──▶│  Strategy Core   │──▶│  Risk Controller │──▶│  Broker API │
+│              │   │                  │   │                  │   │             │
+│ • Parquet    │   │ • TTM Breakout   │   │ • FTMO Guard     │   │ • Alpaca    │
+│ • Indicators │   │ • Murphy Trend   │   │ • Equity Sizing  │   │ • Paper     │
+│ • HTF EMA    │   │ • News/Sentiment │   │ • Daily DD Cap   │   │ • Live      │
+└──────────────┘   └──────────────────┘   └──────────────────┘   └─────────────┘
+```
 
-Identifies periods where Bollinger Bands compress inside Keltner Channels — the market is coiling energy. When the squeeze releases, price breaks the compression zone high or low with momentum confirmation.
+**Technische Kernentscheidungen:**
+
+- **Next-Bar Execution** — Signal auf Bar `i` wird auf Bar `i+1` Open ausgeführt. Kein Lookahead-Bias.
+- **Equity-basiertes Sizing** — Positionsgröße auf Floating Equity, nicht statische Balance.
+- **FTMO Hard Guard** — Bot stoppt bei -4.5% Tages-Drawdown (vor FTMO Limit -5%).
+- **Max 3 freie Parameter** — Verhindert Overfitting mathematisch. WF-Grid ≤18 Kombinationen.
+
+---
+
+## Strategien
+
+### TTM Breakout (15min)
+Squeeze-Energie-Release mit Momentum-Bestätigung und HTF Macro-Filter.
 
 ```
 State Machine:
-  [Squeeze ON]  → accumulate bars, record zone High/Low
-  [Squeeze OFF] → open 8-bar execution window
-  [In Window]   → price breaks zone + momentum + 4H EMA filter
+  [Squeeze ON]  → Bars zählen, Zone High/Low merken
+  [Squeeze OFF] → Execution Window öffnet (8 Bars)
+  [Im Window]   → Breakout über Zone + Momentum + 4H EMA
   [Entry]       → SL = 2.2×ATR, TP = 4.4×ATR (RR 1:2)
-  [Engine]      → manages exit, resets strategy state
 ```
 
-**Walk-Forward Results (SP500 15min):**
+### Murphy Trend (Daily)
+Trend-Following auf GLD mit RSI Recovery Signalen und Stochastic Crossover.
+
+**Walk-Forward Ergebnisse:**
+
+| Strategie | Symbol | WFE | OOS Return | OOS MaxDD |
+|---|---|---|---|---|
+| Murphy Trend | GLD Daily | **3.21** | +3.00% | -0.95% |
+| TTM Squeeze | SP500 15m | **0.92** | +12.15% | -7.49% |
+
+*WFE (Walk-Forward Efficiency) > 0.6 = robuste Strategie*
+
+### News & Sentiment Filter
+Dreischichtiger Filter vor jedem Trade:
+
 ```
-WFE:        0.923   (threshold: 0.6)
-OOS Return: +12.15%
-OOS MaxDD:  -7.49%
-OOS Trades: 134
-Verdict:    🟡 BORDERLINE
-```
+Layer 1: Forex Factory Wirtschaftskalender
+         → Kein Trade 15min vor/nach NFP, CPI, FOMC
 
-### 2. Murphy Trend (Secondary — Daily)
-*Based on John Murphy's Intermarket Analysis*
+Layer 2: Fear & Greed Index
+         → Positionsgröße 0.5x bis 1.5x je nach Score
 
-Trend-following on GLD (Gold ETF) using RSI recovery signals, Stochastic crossovers, and dual SMA trend filter. Trades only in the direction of the primary trend.
-
-**Walk-Forward Results (GLD Daily):**
-```
-WFE:        3.206   (threshold: 0.6)
-OOS Return: +3.00%
-OOS MaxDD:  -0.95%
-OOS Trades: 19
-Verdict:    ✅ BORDERLINE
-```
-
-### 3. News Filter (Risk Layer)
-Three-layer sentiment filter applied before every trade:
-
-```python
-# Layer 1: Economic Calendar (Forex Factory XML)
-# Blocks 15min window around: NFP, CPI, FOMC, GDP
-
-# Layer 2: Fear & Greed Index (CNN)
-# Extreme Greed (>82) → block longs
-# Scales position size: 0.5x to 1.5x
-
-# Layer 3: Trump Social Media RSS
-# Monitors Truth Social for market-moving posts
-# Reduces size during extreme sentiment
+Layer 3: Social Media Sentiment (RSS)
+         → Reduzierte Größe bei extremem Sentiment
 ```
 
 ---
 
-## Backtesting Engine
+## Backtesting & Validierung
 
-Custom-built from scratch. No QuantConnect, no Backtrader — full control over execution logic.
+Eigene Engine gebaut — kein QuantConnect, kein Backtrader.
 
 ```python
-# Next-Bar Execution — the correct way
+# Korrekte Next-Bar Execution
 for i in range(len(df)):
-    # 1. Check SL/TP on current bar
     if open_trade:
-        check_exit(open_trade, high, low)
-
-    # 2. Execute pending signal at today's open (not yesterday's close)
+        check_sl_tp(high, low)              # Exit auf aktuellem Bar
     if pending_signal:
-        execute_at_open(pending_signal, open_price + friction)
-
-    # 3. Generate signal on closed bar
+        execute_at_open(open_price)         # Entry auf nächstem Bar Open
     pending_signal = strategy.generate_signal(df, i)
 ```
 
-**Realistic friction on every trade:**
+**Monte Carlo Simulation (1.000 Runs):**
 ```
-Spread:    0.5 pips
-Slippage:  1.0 pips
-Total:     1.5 pips per entry
+SP500 TTM Squeeze:
+  P95 MaxDD:    -4.87%   → FTMO sicher (Limit: -10%) ✅
+  % Profitable: 100%
 ```
 
----
-
-## Walk-Forward Validation
-
-Prevents overfitting by validating parameters on unseen data across multiple time periods.
-
+**Walk-Forward Validation:**
 ```
-Period:  2021 ──────────────────────────────────────── 2026
+[── IS 9 Monate ──][OOS 3 Monate]
+         [── IS 9 Monate ──][OOS 3 Monate]
+                  [── IS 9 Monate ──][OOS]
 
-Window 1: [── IS (9mo) ──────────][OOS (3mo)]
-Window 2:          [── IS (9mo) ──────────][OOS (3mo)]
-Window 3:                   [── IS (9mo) ──────────][OOS]
-
-WFE = Σ(OOS Returns) / IS Return
-WFE > 0.6  ✅ Robust — trade live
-WFE > 0.3  🟡 Borderline — reduce size
-WFE < 0.3  ❌ Curve-fitted — do not trade
+WFE = OOS Return / IS Return
+WFE > 0.6 ✅  WFE > 0.3 🟡  WFE < 0.3 ❌
 ```
 
 ---
 
-## Monte Carlo Simulation
+## Automatisierung & Live Trading
 
-1,000 simulations with randomized trade sequence to stress-test worst-case scenarios.
-
-```
-SP500 TTM Squeeze — Monte Carlo (1,000 runs):
-  Mean Return:    +36.74%
-  P5 Return:      +36.74%   ← worst 5% of scenarios
-  Mean MaxDD:     -7.58%
-  P95 MaxDD:      -4.87%    ← FTMO limit: -10% ✅
-  % Profitable:   100%
-```
-
----
-
-## Live Execution
-
-Automated via GitHub Actions — runs every 15 minutes during US market hours.
+GitHub Actions — läuft alle 15 Minuten während US Marktzeiten:
 
 ```yaml
 schedule:
   - cron: '*/15 14-21 * * 1-5'
 ```
 
-**Candle synchronization** — bot calculates exact seconds to next 15min close and sleeps, ensuring signals always based on completed candles:
+Synchronisierung zum Kerzen-Close:
 
 ```python
 def wait_for_candle_close(interval_minutes=15):
-    minutes     = datetime.now().minute
-    next_close  = ((minutes // interval_minutes) + 1) * interval_minutes
-    wait        = (next_close - minutes - 1) * 60 + (60 - seconds) + 5
+    next_close = ((minutes // interval_minutes) + 1) * interval_minutes
+    wait       = (next_close - minutes - 1) * 60 + (60 - seconds) + 5
     time.sleep(wait)
 ```
 
 ---
 
-## Project Structure
+## KI-gestützte Entwicklung
+
+Dieses Projekt wurde mit strukturiertem Prompting entwickelt:
+
+- Schrittweise Implementierung mit tiefem Verständnis jeder Komponente
+- Architektur-Reviews durch KI-Feedback (Overfitting-Erkennung, Bug-Analyse)
+- Iterative Verbesserung basierend auf Walk-Forward Ergebnissen
+- Dokumentierter Lernprozess von einfachen RSI-Signalen zur State-Machine Architektur
+
+---
+
+## Projektstruktur
 
 ```
-├── ftmo_bot2/                  # Clean production system (v2)
-│   ├── data/loader.py          # Parquet data loader
-│   ├── indicators/core.py      # Vectorized: ATR, SMA, TTM Squeeze, HTF EMA
+├── ftmo_bot2/                    # Production System (v2)
+│   ├── data/loader.py
+│   ├── indicators/core.py        # Vektorisierte Indikatoren
 │   ├── strategies/
-│   │   ├── base.py             # BaseStrategy interface
-│   │   └── ttm_engulfing.py    # TTM Breakout (state machine)
+│   │   ├── base.py
+│   │   └── ttm_engulfing.py      # TTM Breakout State Machine
 │   ├── backtesting/
-│   │   ├── engine.py           # Custom backtesting engine
-│   │   └── walk_forward.py     # Rolling & anchored WF validation
-│   └── run.py                  # CLI entry point
+│   │   ├── engine.py             # Custom Backtesting Engine
+│   │   └── walk_forward.py       # Walk-Forward Validierung
+│   └── run.py
 │
-├── ftmo_bot1/                  # Research & strategy development (v1)
-│   ├── strategies/             # Murphy, TTM, News Filter, Architect-inspired
-│   ├── backtesting/            # Advanced analysis, Monte Carlo
-│   └── run_alpaca.py           # Live paper trading bot
+├── strategies/                   # Research & Entwicklung (v1)
+│   ├── murphy_strategy_v2.py     # RSI Failure Swing + Divergenz
+│   ├── news_strategy.py          # News & Sentiment Filter
+│   └── ttm_squeeze.py
 │
-└── README.md
+├── backtesting/
+│   └── advanced_analysis.py      # Monte Carlo + Anchored WF
+│
+├── risk/ftmo_guard.py            # FTMO Risiko-Kontrolle
+├── live/alpaca_connector.py      # Broker API
+├── run_alpaca.py                 # Live Bot SP500
+└── run_gld_daily.py              # Live Bot GLD
 ```
 
 ---
 
-## Setup & Usage
+## Setup
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/ftmo-algo-bot
-cd ftmo-algo-bot
+git clone https://github.com/r3ytr0n1x-png/ftmo-bot
+cd ftmo-bot
 pip install -r requirements.txt
 ```
 
-**Data:** Export 15min OHLCV from TradingView (CSV), place in `ftmo_bot2/data/cache/`
-
 ```bash
-# Run full backtest
 cd ftmo_bot2
-python run.py
-
-# Run with Walk-Forward validation
-python run.py --wf
-
-# Single symbol
+python run.py           # Backtest
+python run.py --wf      # Mit Walk-Forward Validierung
 python run.py --symbol XAUUSD --wf
-```
-
-**Live trading** (paper):
-```bash
-# Set env vars
-export ALPACA_KEY=your_key
-export ALPACA_SECRET=your_secret
-
-python run_alpaca.py      # SP500 TTM Squeeze 15min
-python run_gld_daily.py   # GLD Murphy Daily
 ```
 
 ---
 
 ## Tech Stack
 
-```
-Python 3.12     Core language
-Pandas/NumPy    Vectorized data processing
-Alpaca API      Live paper trading execution
-GitHub Actions  Automated scheduling (CI/CD)
-Parquet         Efficient time-series storage
-TradingView     Historical data source
-```
+`Python 3.12` `Pandas` `NumPy` `Alpaca Markets API` `GitHub Actions` `Parquet` `TradingView`
 
 ---
 
-## Key Results Summary
-
-| Strategy | Symbol | WFE | OOS Return | MaxDD | Trades/Year |
-|---|---|---|---|---|---|
-| Murphy Trend | GLD Daily | **3.21** | +3.0% | -0.95% | ~6 |
-| TTM Squeeze | SP500 15m | **0.92** | +12.2% | -7.49% | ~27 |
-| TTM Breakout | XAUUSD 15m | TBD | TBD | TBD | TBD |
-
-*Walk-Forward tested on 5 years of 15-minute data (25,000+ bars)*
-
----
-
-## Disclaimer
-
-Educational and research project. Past backtest performance does not guarantee future results. All live trading uses paper (simulated) accounts only.
+*Eigenständig entwickeltes Lernprojekt — von einfachen RSI-Signalen zur produktionsreifen State-Machine Architektur mit automatisierter Live-Execution.*
