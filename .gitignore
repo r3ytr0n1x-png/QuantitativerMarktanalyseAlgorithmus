@@ -5,3 +5,7 @@ data/cache/
 journal/ftmo_journal.db
 journal/bot.log
 output/
+ftmo_bot2/Backups/
+README_public.md
+cleanup_repo.py
+archive/
