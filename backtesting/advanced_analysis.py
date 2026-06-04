@@ -46,18 +46,38 @@ def monte_carlo(
     trades:      list[float],
     n_sims:      int   = 1000,
     initial_bal: float = 100_000,
+    bootstrap:   bool  = True,
 ) -> dict:
+    """
+    Monte Carlo Simulation mit Bootstrap-Resampling.
+
+    bootstrap=True (Standard):
+        Zieht n Trades MIT Zurücklegen aus dem Trade-Pool.
+        → Erzeugt echte Varianz auch bei wenigen Trades.
+        → Simuliert realistische zukünftige Trade-Sequenzen.
+
+    bootstrap=False:
+        Nur Permutation (alte Methode).
+        → Bei wenigen Trades fast keine Varianz (Additionskommutativität).
+    """
     if not trades:
         return {}
 
+    trades_arr = np.array(trades)
+    n_trades   = len(trades_arr)
+
     results = []
     for _ in range(n_sims):
-        perm   = np.random.permutation(trades)
-        equity = [initial_bal]
-        for pnl in perm:
-            equity.append(equity[-1] + pnl)
-        equity = np.array(equity)
-        dd     = (equity - np.maximum.accumulate(equity)) / initial_bal
+        if bootstrap:
+            # Bootstrap: n Trades mit Zurücklegen ziehen
+            sample = trades_arr[np.random.randint(0, n_trades, size=n_trades)]
+        else:
+            sample = np.random.permutation(trades_arr)
+
+        equity = np.empty(n_trades + 1)
+        equity[0] = initial_bal
+        equity[1:] = initial_bal + np.cumsum(sample)
+        dd = (equity - np.maximum.accumulate(equity)) / initial_bal
         results.append({
             "final_equity": equity[-1],
             "total_return": (equity[-1] - initial_bal) / initial_bal,
@@ -81,18 +101,28 @@ def monte_carlo(
 def plot_monte_carlo(mc: dict, name: str) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    axes[0].hist(mc["raw"]["total_return"] * 100, bins=50,
+    def safe_bins(data: np.ndarray, max_bins: int = 50) -> int:
+        """Verhindert 'Too many bins' wenn Varianz sehr klein ist."""
+        unique = len(np.unique(np.round(data, 8)))
+        return max(min(max_bins, unique), 1)
+
+    ret_data = mc["raw"]["total_return"].values * 100
+    dd_data  = mc["raw"]["max_dd"].values * 100
+
+    axes[0].hist(ret_data, bins=safe_bins(ret_data),
                  color="#3B8BD4", alpha=0.7, edgecolor="white")
     axes[0].axvline(mc["mean_return"] * 100, color="green",
                     linestyle="--", label=f"Mean: {mc['mean_return']:.1%}")
     axes[0].axvline(mc["p5_return"] * 100, color="red",
                     linestyle=":", label=f"P5: {mc['p5_return']:.1%}")
-    axes[0].set_title(f"Return Verteilung — {name}")
+    axes[0].axvline(mc["p95_return"] * 100, color="orange",
+                    linestyle=":", label=f"P95: {mc['p95_return']:.1%}")
+    axes[0].set_title(f"Return Verteilung — {name}\n(Bootstrap MC, 1000 Runs)")
     axes[0].set_xlabel("Total Return %")
     axes[0].legend()
     axes[0].grid(True, alpha=0.2)
 
-    axes[1].hist(mc["raw"]["max_dd"] * 100, bins=50,
+    axes[1].hist(dd_data, bins=safe_bins(dd_data),
                  color="#E74C3C", alpha=0.7, edgecolor="white")
     axes[1].axvline(mc["mean_dd"] * 100, color="orange",
                     linestyle="--", label=f"Mean DD: {mc['mean_dd']:.1%}")
@@ -100,7 +130,7 @@ def plot_monte_carlo(mc: dict, name: str) -> None:
                     linestyle=":", label=f"Worst: {mc['worst_dd']:.1%}")
     axes[1].axvline(-10, color="black", linestyle="-",
                     linewidth=2, label="FTMO Limit -10%")
-    axes[1].set_title(f"MaxDD Verteilung — {name}")
+    axes[1].set_title(f"MaxDD Verteilung — {name}\n(Bootstrap MC, 1000 Runs)")
     axes[1].set_xlabel("Max Drawdown %")
     axes[1].legend()
     axes[1].grid(True, alpha=0.2)
@@ -161,6 +191,16 @@ def anchored_walk_forward(
             oos_start += oos_size
             continue
 
+        # IS Return mit best_params (für WFE)
+        is_ret = None
+        try:
+            bt_is = Backtester(strategy=strategy_cls(**best_params), config=bt_config, df=df_is)
+            r_is  = bt_is.run()
+            if "error" not in r_is and r_is["total_trades"] > 0:
+                is_ret = float(r_is["total_pnl_pct"].strip("%")) / 100
+        except Exception:
+            pass
+
         # OOS Test
         try:
             strategy = strategy_cls(**best_params)
@@ -169,15 +209,18 @@ def anchored_walk_forward(
             if "error" not in r:
                 oos_ret = float(r["total_pnl_pct"].strip("%")) / 100
                 oos_dd  = float(r["max_drawdown"].strip("%")) / 100
+                wfe     = (oos_ret / is_ret) if (is_ret and is_ret != 0) else None
                 windows.append({
                     "is_end":     df_is.index[-1],
                     "oos_start":  df_oos.index[0],
                     "oos_end":    df_oos.index[-1],
                     "is_size":    len(df_is),
                     "params":     best_params,
+                    "is_return":  is_ret,
                     "oos_return": oos_ret,
                     "oos_dd":     oos_dd,
                     "oos_trades": r["total_trades"],
+                    "wfe":        wfe,
                 })
         except Exception:
             pass
@@ -188,12 +231,17 @@ def anchored_walk_forward(
         return {"error": "No valid windows"}
 
     total_oos_return = sum(w["oos_return"] for w in windows)
+    total_is_return  = sum(w["is_return"] for w in windows if w["is_return"] is not None)
     avg_dd           = np.mean([w["oos_dd"] for w in windows])
     total_trades     = sum(w["oos_trades"] for w in windows)
+    wfe_vals         = [w["wfe"] for w in windows if w["wfe"] is not None]
+    avg_wfe          = np.mean(wfe_vals) if wfe_vals else None
 
     return {
         "windows":          len(windows),
         "total_oos_return": f"{total_oos_return:.2%}",
+        "total_is_return":  f"{total_is_return:.2%}",
+        "avg_wfe":          avg_wfe,
         "avg_oos_dd":       f"{avg_dd:.2%}",
         "total_oos_trades": total_trades,
         "windows_detail":   windows,
@@ -318,7 +366,7 @@ def run_full_analysis(
     strategy_cls,
     best_params: dict,
     param_grid:  dict,
-    start:       str = "2021-01-01",
+    start:       str = "2020-07-01",
 ) -> None:
     print(f"\n{'='*65}")
     print(f"Advanced Analysis: {name}")
@@ -361,8 +409,8 @@ def run_full_analysis(
     print(f"    Sharpe:  {r['sharpe_ratio']}")
 
     # 1. Monte Carlo
-    print(f"\n  1. Monte Carlo Simulation (1000 Runs)...")
-    mc = monte_carlo(trades_pnl, n_sims=1000)
+    print(f"\n  1. Monte Carlo Simulation (1000 Runs, Bootstrap)...")
+    mc = monte_carlo(trades_pnl, n_sims=1000, bootstrap=True)
     if mc:
         print(f"    Mean Return:    {mc['mean_return']:.2%}")
         print(f"    P5 Return:      {mc['p5_return']:.2%}")
@@ -382,8 +430,12 @@ def run_full_analysis(
         oos_size=2912, min_trades=10,
     )
     if "error" not in awf:
+        wfe_str = f"{awf['avg_wfe']:.3f}" if awf['avg_wfe'] is not None else "n/a"
+        wfe_flag = " ✅" if awf['avg_wfe'] and awf['avg_wfe'] > 0.5 else (" ⚠️" if awf['avg_wfe'] else "")
         print(f"    Windows:        {awf['windows']}")
+        print(f"    IS Return:      {awf['total_is_return']}")
         print(f"    OOS Return:     {awf['total_oos_return']}")
+        print(f"    Avg WFE:        {wfe_str}{wfe_flag}  (OOS/IS, >0.5 gut)")
         print(f"    Avg OOS DD:     {awf['avg_oos_dd']}")
         print(f"    OOS Trades:     {awf['total_oos_trades']}")
     else:
@@ -460,5 +512,5 @@ if __name__ == "__main__":
             "use_sma_filter":   [True, False],
             "cooldown":         [3, 5, 8],
         },
-        start = "2021-01-01",
+        start = "2020-07-01",
     )

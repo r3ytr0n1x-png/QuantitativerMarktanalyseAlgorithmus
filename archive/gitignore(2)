@@ -1,0 +1,40 @@
+# API Keys - NEVER commit these
+.env
+*.env
+config.py
+secrets.py
+
+# API Keys hardcoded in files - remove before publishing
+# (Search for: PKHEK5D2473RJOIDP2IY4LJTLQ)
+
+# Data files - too large for GitHub
+data/cache/*.parquet
+data/cache/*.csv
+data/cache/tv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.Python
+*.egg-info/
+dist/
+build/
+
+# Output
+output/
+research_output/
+*.png
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db

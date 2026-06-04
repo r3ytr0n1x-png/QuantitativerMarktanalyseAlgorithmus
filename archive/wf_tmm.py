@@ -47,7 +47,7 @@ for filename, pip_val, name in CONFIGS:
     df = add_basic_indicators(df)
     df = add_murphy_indicators(df)
     df = compute_ttm_squeeze(df)
-    print(f"  {len(df)} Bars")
+    print(f"  {len(df)} Bars  {df.index[0].date()} bis {df.index[-1].date()}")
 
     cfg = BacktestConfig(
         symbol=name,
@@ -64,8 +64,8 @@ for filename, pip_val, name in CONFIGS:
         param_grid=param_grid,
         bt_config=cfg,
         wf_config=WFConfig(
-            is_bars=8736,    # ~9 Monate 15min
-            oos_bars=2912,   # ~3 Monate
+            is_bars=8736,
+            oos_bars=2912,
             step_bars=2912,
             min_is_trades=15,
         ),

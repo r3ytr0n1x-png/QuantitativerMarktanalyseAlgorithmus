@@ -49,11 +49,14 @@ class Trade:
     exit_price:   float = 0.0
     stop_loss:    float = 0.0
     take_profit:  float = 0.0
+    take_profit2: float = 0.0           # TP2 fuer restliche 25% (Partial Close)
     lot_size:     float = 0.01
+    lot_size_remaining: float = 0.0    # Lots nach TP1 (25% der Original-Position)
     pnl:          float = 0.0
     pnl_pct:      float = 0.0
-    exit_reason:  str  = ""             # "tp", "sl", "signal", "eod", "ftmo_guard"
+    exit_reason:  str  = ""             # "tp", "tp1", "tp2", "sl", "signal", "eod", "ftmo_guard"
     almanac_score: int = 0
+    tp1_hit:      bool = False          # TP1 bereits getroffen?
 
 
 # ---------------------------------------------------------------------------
@@ -179,27 +182,41 @@ class Backtester:
         atr = float(row.get("ATR14", row["Close"] * 0.01))
         entry = float(row["Close"])
 
-        # SL/TP based on ATR (mode-aware)
-        if self.config.mean_reversion_mode:
+        # SL/TP: Strategy-Werte nutzen wenn vorhanden (z.B. ATR Cap)
+        # Sonst Engine-Defaults
+        if hasattr(self.strategy, "_sl") and self.strategy._sl != 0.0:
+            # Strategy hat SL/TP bereits berechnet (inkl. ATR Cap)
+            sl = self.strategy._sl
+            tp = self.strategy._tp1  # TP1 als primaeres TP
+        elif self.config.mean_reversion_mode:
             sl_distance = atr * self.config.mr_sl_atr_mult
             tp_distance = atr * self.config.mr_tp_atr_mult
+            sl = entry - sl_distance if direction == "buy" else entry + sl_distance
+            tp = entry + tp_distance if direction == "buy" else entry - tp_distance
         else:
             sl_distance = atr * 1.5
             tp_distance = sl_distance * self.config.ftmo.min_rr_ratio
+            sl = entry - sl_distance if direction == "buy" else entry + sl_distance
+            tp = entry + tp_distance if direction == "buy" else entry - tp_distance
 
-        if direction == "buy":
-            sl = entry - sl_distance
-            tp = entry + tp_distance
-        else:
-            sl = entry + sl_distance
-            tp = entry - tp_distance
+        # sl_distance immer aus finalem sl/entry ableiten (auch wenn Strategy sl gesetzt hat)
+        sl_distance = abs(entry - sl) if sl != 0.0 else atr * 1.5
 
-        # Position sizing: 1% risk
+        # Position sizing - korrekt fuer XAUUSD
+        # 1 Lot = 100 Oz -> Risiko = sl_distance * lots * 100
         equity   = self.ftmo.current_equity
         risk_amt = equity * self.config.risk_per_trade_pct
-        sl_pips  = sl_distance / (entry / 10000) if "USD" in self.config.symbol else sl_distance
-        lots     = risk_amt / (sl_pips * self.config.pip_value_usd) if sl_pips > 0 else 0.01
-        lots     = round(max(0.01, min(lots, 10.0)), 2)
+
+        sym = self.config.symbol.upper()
+        is_xauusd = "XAU" in sym or "GOLD" in sym
+
+        if is_xauusd:
+            lots = risk_amt / (sl_distance * 100) if sl_distance > 0 else 0.01
+        else:
+            sl_pips = sl_distance / (entry / 10000) if "USD" in sym else sl_distance
+            lots    = risk_amt / (sl_pips * self.config.pip_value_usd) if sl_pips > 0 else 0.01
+
+        lots = round(max(0.01, min(lots, 50.0)), 2)
 
         # Almanac bias adjustment
         almanac_score = 0
@@ -247,67 +264,176 @@ class Backtester:
         else:
             entry -= (self.config.spread_pips + self.config.slippage_pips) * 0.0001
 
+        # TP2 aus Strategy lesen wenn partial close konfiguriert
+        tp2 = 0.0
+        if hasattr(self.strategy, "_tp2") and self.strategy._tp2 != 0.0:
+            tp2 = self.strategy._tp2
+
         self._open_trade = Trade(
             entry_time=ts,
             direction=direction,
             entry_price=entry,
             stop_loss=sl,
             take_profit=tp,
+            take_profit2=tp2,
             lot_size=lots,
+            lot_size_remaining=max(0.01, round(lots * 0.25, 2)),  # 25% fuer TP2 (min 0.01)
             almanac_score=almanac_score,
         )
 
     def _check_exit(
         self, trade: Trade, high: float, low: float, close: float, ts: pd.Timestamp
     ) -> bool:
-        """Check if SL or TP was hit. Returns True if trade closed."""
+        """
+        Check if SL, TP1 oder TP2 getroffen wurde.
+        Partial Close: Bei TP1 -> 75% schliessen, SL auf Entry, 25% weiterfuehren.
+        Returns True wenn Position komplett geschlossen.
+        """
         if trade.direction == "buy":
+            # SL getroffen
             if low <= trade.stop_loss:
                 self._close_trade(trade, trade.stop_loss, ts, "sl")
                 return True
-            if high >= trade.take_profit:
-                self._close_trade(trade, trade.take_profit, ts, "tp")
-                return True
-        else:
+
+            # TP1 getroffen (nur wenn TP2 gesetzt und TP1 noch nicht hit)
+            if trade.take_profit2 > 0 and not trade.tp1_hit:
+                if high >= trade.take_profit:
+                    # 75% der Position schliessen
+                    lots_tp1 = max(0.01, round(trade.lot_size * 0.75, 2))
+                    self._close_partial(trade, trade.take_profit, ts, "tp1", lots_tp1)
+                    # SL auf Entry ziehen (Break-Even)
+                    entry_price     = trade.entry_price
+                    trade.stop_loss = entry_price
+                    trade.tp1_hit   = True
+                    # Strategy informieren dass TP1 hit und SL auf Entry liegt
+                    if hasattr(self.strategy, "_tp1_hit"):
+                        self.strategy._tp1_hit = True
+                    if hasattr(self.strategy, "_sl"):
+                        self.strategy._sl = entry_price
+                    # Position laeuft mit 25% weiter -> nicht geschlossen
+                    return False
+
+            # Nach TP1: TP2 oder SL (Break-Even) pruefen
+            if trade.tp1_hit:
+                if low <= trade.stop_loss:   # Break-Even Stop
+                    self._close_trade(trade, trade.stop_loss, ts, "be", use_remaining=True)
+                    return True
+                if high >= trade.take_profit2:
+                    self._close_trade(trade, trade.take_profit2, ts, "tp2", use_remaining=True)
+                    return True
+
+            # Kein TP2: normales TP
+            elif not trade.tp1_hit:
+                if high >= trade.take_profit:
+                    self._close_trade(trade, trade.take_profit, ts, "tp")
+                    return True
+
+        else:  # sell
             if high >= trade.stop_loss:
                 self._close_trade(trade, trade.stop_loss, ts, "sl")
                 return True
-            if low <= trade.take_profit:
-                self._close_trade(trade, trade.take_profit, ts, "tp")
-                return True
 
-        # Check for signal-based exit
+            if trade.take_profit2 > 0 and not trade.tp1_hit:
+                if low <= trade.take_profit:
+                    lots_tp1 = max(0.01, round(trade.lot_size * 0.75, 2))
+                    self._close_partial(trade, trade.take_profit, ts, "tp1", lots_tp1)
+                    entry_price     = trade.entry_price
+                    trade.stop_loss = entry_price
+                    trade.tp1_hit   = True
+                    if hasattr(self.strategy, "_tp1_hit"):
+                        self.strategy._tp1_hit = True
+                    if hasattr(self.strategy, "_sl"):
+                        self.strategy._sl = entry_price
+                    return False
+
+            if trade.tp1_hit:
+                if high >= trade.stop_loss:
+                    self._close_trade(trade, trade.stop_loss, ts, "be", use_remaining=True)
+                    return True
+                if low <= trade.take_profit2:
+                    self._close_trade(trade, trade.take_profit2, ts, "tp2", use_remaining=True)
+                    return True
+
+            elif not trade.tp1_hit:
+                if low <= trade.take_profit:
+                    self._close_trade(trade, trade.take_profit, ts, "tp")
+                    return True
+
         return False
 
-    def _close_trade(
-        self, trade: Trade, exit_price: float, ts: pd.Timestamp, reason: str
-    ) -> None:
-        trade.exit_time  = ts
-        trade.exit_price = exit_price
-        trade.exit_reason = reason
-
-        # PnL — symbol-aware (Forex pips vs Index/Commodity points)
-        sym      = self.config.symbol.upper()
-        is_forex = (len(sym) == 6 and not any(x in sym for x in ["NAS","DAX","SP5","DOW"]))
-        is_index = any(x in sym for x in ["NAS","DAX","SP5","DOW","FTSE"])
+    def _calc_pnl(self, trade: Trade, exit_price: float, lots: float) -> float:
+        """Berechnet PnL fuer eine gegebene Lot-Groesse."""
+        sym       = self.config.symbol.upper()
+        is_forex  = (len(sym) == 6 and not any(x in sym for x in ["NAS","DAX","SP5","DOW"]))
+        is_xauusd = "XAU" in sym or "GOLD" in sym
 
         if trade.direction == "buy":
             price_move = exit_price - trade.entry_price
         else:
             price_move = trade.entry_price - exit_price
 
-        if is_forex:
-            pips      = price_move / 0.0001
-            trade.pnl = pips * self.config.pip_value_usd * trade.lot_size
+        if is_xauusd:
+            # XAUUSD: 1 Lot = 100 Oz, PnL = price_move * lots * 100
+            pnl = price_move * lots * 100
+        elif is_forex:
+            pips = price_move / 0.0001
+            pnl  = pips * self.config.pip_value_usd * lots
         else:
-            # Indices & commodities: price_move * lots * point_value
-            trade.pnl = price_move * trade.lot_size * self.config.pip_value_usd
+            # Indices/Commodities
+            pnl = price_move * lots * self.config.pip_value_usd
 
-        trade.pnl -= self.config.commission_usd
-        trade.pnl_pct = trade.pnl / self.config.initial_balance
+        return pnl
+
+    def _close_partial(
+        self, trade: Trade, exit_price: float, ts: pd.Timestamp,
+        reason: str, lots: float
+    ) -> None:
+        """Schliesst einen Teil der Position (z.B. 75% bei TP1)."""
+        pnl = self._calc_pnl(trade, exit_price, lots) - self.config.commission_usd * 0.75
+
+        # Partial trade als separaten Record speichern
+        partial = Trade(
+            entry_time   = trade.entry_time,
+            exit_time    = ts,
+            direction    = trade.direction,
+            entry_price  = trade.entry_price,
+            exit_price   = exit_price,
+            stop_loss    = trade.stop_loss,
+            take_profit  = trade.take_profit,
+            lot_size     = lots,
+            pnl          = round(pnl, 2),
+            pnl_pct      = pnl / self.config.initial_balance,
+            exit_reason  = reason,
+            almanac_score= trade.almanac_score,
+        )
 
         try:
-            self.ftmo.record_trade(trade.pnl, ts.date())
+            self.ftmo.record_trade(pnl, ts.date())
+        except FTMOViolationError:
+            pass
+
+        self.trades.append(partial)
+        # Originaler Trade bleibt offen mit reduzierter Lot-Groesse (25%)
+        trade.lot_size = trade.lot_size_remaining
+
+    def _close_trade(
+        self, trade: Trade, exit_price: float, ts: pd.Timestamp,
+        reason: str, use_remaining: bool = False
+    ) -> None:
+        """Schliesst die gesamte (oder verbleibende) Position."""
+        lots = trade.lot_size_remaining if use_remaining and trade.tp1_hit else trade.lot_size
+        pnl  = self._calc_pnl(trade, exit_price, lots)
+        comm = self.config.commission_usd * (0.25 if use_remaining and trade.tp1_hit else 1.0)
+        pnl -= comm
+
+        trade.exit_time   = ts
+        trade.exit_price  = exit_price
+        trade.exit_reason = reason
+        trade.pnl         = round(pnl, 2)
+        trade.pnl_pct     = pnl / self.config.initial_balance
+
+        try:
+            self.ftmo.record_trade(pnl, ts.date())
         except FTMOViolationError:
             pass
 
@@ -354,7 +480,7 @@ class Backtester:
 
         summary = {
             "symbol":          self.config.symbol,
-            "period":          f"{self.config.start} → {self.config.end}",
+            "period":          f"{self.config.start} -> {self.config.end}",
             "total_trades":    len(df_t),
             "winning_trades":  len(wins),
             "losing_trades":   len(losses),
@@ -370,6 +496,11 @@ class Backtester:
             "ftmo_failed":     self.ftmo.challenge_failed,
             "trade_days":      len(self.ftmo.trade_days),
             "tp_exits":        len(df_t[df_t["exit_reason"] == "tp"]),
+            "tp1_exits":       len(df_t[df_t["exit_reason"] == "tp1"]),
+            "tp2_exits":       len(df_t[df_t["exit_reason"] == "tp2"]),
+            "be_exits":        len(df_t[df_t["exit_reason"] == "be"]),
+            "tp1_hit_total":   len(df_t[df_t["exit_reason"].isin(["tp1","tp2","be"])]),
+            "eod_exits":       len(df_t[df_t["exit_reason"] == "eod"]),
             "sl_exits":        len(df_t[df_t["exit_reason"] == "sl"]),
             "trades_df":       df_t,
             "equity_curve":    equity,
@@ -387,7 +518,7 @@ class Backtester:
             import matplotlib.pyplot as plt
             import matplotlib.gridspec as gridspec
         except ImportError:
-            print("matplotlib not installed — run: pip install matplotlib")
+            print("matplotlib not installed - run: pip install matplotlib")
             return
 
         if results is None:
@@ -405,7 +536,7 @@ class Backtester:
         ax1.axhline(self.config.initial_balance, color="gray", linestyle="--", alpha=0.5, label="Initial balance")
         ax1.axhline(self.config.initial_balance * 1.10, color="#1D9E75", linestyle=":", alpha=0.7, label="FTMO +10% target")
         ax1.axhline(self.config.initial_balance * 0.90, color="#E24B4A", linestyle=":", alpha=0.7, label="FTMO -10% limit")
-        ax1.set_title(f"{self.config.symbol} — Equity Curve  |  PnL: {results['total_pnl_pct']}  |  Sharpe: {results['sharpe_ratio']}")
+        ax1.set_title(f"{self.config.symbol} - Equity Curve  |  PnL: {results['total_pnl_pct']}  |  Sharpe: {results['sharpe_ratio']}")
         ax1.legend(fontsize=8, loc="upper left")
         ax1.set_ylabel("USD")
         ax1.grid(True, alpha=0.2)
