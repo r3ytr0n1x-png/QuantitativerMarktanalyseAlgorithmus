@@ -207,7 +207,7 @@ Dieses Projekt wurde mit strukturiertem Prompting entwickelt:
 ## Setup
 
 ```bash
-git clone https://github.com/r3ytr0n1x-png/ftmo-bot
+git clone https://github.com/r3ytr0n1x-png/QuantitativerMarktanalyseAlgorithmus
 cd ftmo-bot
 pip install -r requirements.txt
 ```
