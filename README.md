@@ -203,7 +203,22 @@ Dieses Projekt wurde mit strukturiertem Prompting entwickelt:
 ```
 
 ---
+## Daten Setup
 
+```bash
+python setup_data.py                           # Daily + Demo
+python setup_data.py --tv                      # TradingView Anleitung
+python setup_data.py --import XAUUSD datei.csv # CSV importieren
+```
+
+## Setup
+
+```bash
+git clone https://github.com/r3ytr0n1x-png/QuantitativerMarktanalyseAlgorithmus
+cd QuantitativerMarktanalyseAlgorithmus        # ← fix
+pip install -r requirements.txt
+python setup_data.py                           # ← Daten laden
+```
 ## Setup
 
 ```bash
