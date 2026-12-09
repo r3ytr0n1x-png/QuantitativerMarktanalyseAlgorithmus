@@ -66,6 +66,7 @@ Institutionelles Marktverhalten eigenständig analysiert und als Handelslogik im
 - **Equity-basiertes Sizing** — Positionsgröße auf Floating Equity, nicht statische Balance.
 - **FTMO Hard Guard** — Bot stoppt bei -4.5% Tages-Drawdown (vor FTMO Limit -5%).
 - **Max 3 freie Parameter** — Verhindert Overfitting mathematisch. WF-Grid ≤18 Kombinationen.
+- 
 
 ---
 
